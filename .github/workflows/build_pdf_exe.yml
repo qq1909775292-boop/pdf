@@ -23,12 +23,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install PyQt6 PyMuPDF Pillow pyinstaller
 
-      - name: Build standalone offline EXE
+      - name: Build portable folder EXE (no temp unpacking)
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name "PDFCompressor" pdf_compressor_app.py
+          pyinstaller --noconfirm --onedir --windowed --name "PDFCompressor" pdf_compressor_app.py
 
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: PDFCompressor-Offline-EXE
-          path: dist/PDFCompressor.exe
+          path: dist/PDFCompressor/
