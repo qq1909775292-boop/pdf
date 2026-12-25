@@ -27,6 +27,11 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+try:
+    import windnd
+except Exception:
+    windnd = None
+
 if getattr(sys, "frozen", False):
     APP_DIR = Path(sys.executable).resolve().parent
 else:
@@ -60,9 +65,11 @@ class PdfCompressorApp:
         self.gray_var = tk.BooleanVar(value=False)
         self.meta_var = tk.BooleanVar(value=True)
         self.suffix_var = tk.StringVar(value="_compressed")
+        self.output_dir_var = tk.StringVar(value="")
 
         self.setup_style()
         self.build_ui()
+        self.setup_drag_drop()
 
     def setup_style(self):
         style = ttk.Style()
@@ -146,13 +153,15 @@ class PdfCompressorApp:
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         sb.pack(side=tk.RIGHT, fill=tk.Y)
+        self.tree.bind("<Double-1>", self.on_row_double_click)
+        self.tree.bind("<Button-3>", self.on_row_right_click)
 
         # 底部按钮与进度条
         foot = tk.Frame(left, bg="#F8FAFC")
         foot.pack(fill=tk.X, pady=(10, 4))
 
         self.summary_lbl = tk.Label(
-            foot, text="点击左上角「添加 PDF 文件」开始（支持一次多选）。",
+            foot, text="可直接将 PDF 文件拖入窗口，或点击左上角「添加 PDF 文件」。",
             font=("Microsoft YaHei", 9), bg="#F8FAFC", fg="#475569"
         )
         self.summary_lbl.pack(side=tk.LEFT)
@@ -182,7 +191,11 @@ class PdfCompressorApp:
             bg="#FFFFFF", font=("Microsoft YaHei", 9), command=self.update_mode_ui, anchor="w"
         ).pack(fill=tk.X)
         tk.Radiobutton(
-            p_in, text="无损优化（保留可选文字）", variable=self.mode_var, value="structure",
+            p_in, text="智能压缩（保文字+压内嵌大图）", variable=self.mode_var, value="hybrid",
+            bg="#FFFFFF", font=("Microsoft YaHei", 9), command=self.update_mode_ui, anchor="w"
+        ).pack(fill=tk.X)
+        tk.Radiobutton(
+            p_in, text="无损优化（纯结构清理）", variable=self.mode_var, value="structure",
             bg="#FFFFFF", font=("Microsoft YaHei", 9), command=self.update_mode_ui, anchor="w"
         ).pack(fill=tk.X, pady=(0, 8))
 
@@ -236,7 +249,7 @@ class PdfCompressorApp:
         self.mode_hint = tk.Label(
             p_in, text="重采样模式适合扫描件与图片型 PDF，大幅减小体积，但文字将转为图片。",
             font=("Microsoft YaHei", 8), bg="#FFFBEB", fg="#92400E",
-            wraplength=226, justify="left", padx=8, pady=8,
+            wraplength=205, justify="left", padx=8, pady=8,
             highlightthickness=1, highlightbackground="#FDE68A"
         )
         self.mode_hint.pack(fill=tk.X, pady=(0, 12))
@@ -244,39 +257,98 @@ class PdfCompressorApp:
         tk.Label(p_in, text="输出文件名后缀：", font=("Microsoft YaHei", 9, "bold"), bg="#FFFFFF", fg="#334155").pack(anchor="w", pady=(0, 4))
         tk.Entry(p_in, textvariable=self.suffix_var, font=("Microsoft YaHei", 9), relief="solid", bd=1).pack(fill=tk.X, ipady=3)
 
+        tk.Label(p_in, text="输出文件夹：", font=("Microsoft YaHei", 9, "bold"), bg="#FFFFFF", fg="#334155").pack(anchor="w", pady=(10, 4))
+        out_row = tk.Frame(p_in, bg="#FFFFFF")
+        out_row.pack(fill=tk.X)
+        self.lbl_outdir = tk.Entry(out_row, textvariable=self.output_dir_var, font=("Microsoft YaHei", 8), relief="solid", bd=1, fg="#334155")
+        self.lbl_outdir.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3, padx=(0, 4))
+        tk.Button(
+            out_row, text="选择", font=("Microsoft YaHei", 8),
+            bg="#EFF6FF", fg="#1D4ED8", relief="solid", bd=1, padx=6, pady=2,
+            command=self.choose_output_dir
+        ).pack(side=tk.RIGHT)
+        tk.Label(p_in, text="留空则默认保存到原文件同目录", font=("Microsoft YaHei", 8), bg="#FFFFFF", fg="#94A3B8").pack(anchor="w", pady=(2, 0))
+
     def sync_labels(self):
         self.lbl_q.config(text=f"{self.quality_var.get()}%")
         self.lbl_d.config(text=f"{self.dpi_var.get()} DPI")
 
     def update_mode_ui(self):
-        if self.mode_var.get() == "raster":
+        m = self.mode_var.get()
+        if m == "raster":
             self.raster_box.pack(fill=tk.X)
             self.mode_hint.config(
                 text="重采样模式适合扫描件与图片型 PDF，大幅减小体积，但文字将转为图片。",
                 bg="#FFFBEB", fg="#92400E", highlightbackground="#FDE68A"
             )
+        elif m == "hybrid":
+            self.raster_box.pack(fill=tk.X)
+            self.mode_hint.config(
+                text="保留全部可选中文字与矢量线条，仅压缩 PDF 内嵌的大图（适合含印章/照片的合同与标书）。",
+                bg="#ECFDF5", fg="#047857", highlightbackground="#A7F3D0"
+            )
         else:
             self.raster_box.pack_forget()
             self.mode_hint.config(
-                text="无损优化保留矢量清晰度与可选中文字，适合纯文字或打印检索文档。",
+                text="无损优化保留矢量清晰度与可选中文字；纯文字小文件本身已很紧凑，压缩空间通常不大。",
                 bg="#EFF6FF", fg="#1E40AF", highlightbackground="#BFDBFE"
             )
+
+    def setup_drag_drop(self):
+        if windnd is not None and sys.platform == "win32":
+            try:
+                windnd.hook_dropfiles(self.root, func=self.on_drop_files, force_unicode=True)
+            except Exception:
+                try:
+                    windnd.hook_dropfiles(self.root, func=self.on_drop_files)
+                except Exception:
+                    pass
+
+    def on_drop_files(self, dropped):
+        paths = []
+        for item in dropped:
+            if isinstance(item, bytes):
+                for enc in ("gbk", "utf-8", "mbcs"):
+                    try:
+                        paths.append(item.decode(enc))
+                        break
+                    except Exception:
+                        continue
+            else:
+                paths.append(str(item))
+        pdfs = [p for p in paths if os.path.isfile(p) and p.lower().endswith(".pdf")]
+        if pdfs:
+            self.root.after(0, lambda: self.add_paths(pdfs))
+        else:
+            self.root.after(0, lambda: messagebox.showinfo("提示", "请拖入 .pdf 格式的文件。"))
+
+    def choose_output_dir(self):
+        folder = filedialog.askdirectory(title="选择压缩后文件的保存目录")
+        if folder:
+            self.output_dir_var.set(os.path.normpath(folder))
 
     def choose_files(self):
         paths = filedialog.askopenfilenames(
             title="选择需要压缩的 PDF 文件",
             filetypes=[("PDF 文件", "*.pdf"), ("所有文件", "*.*")]
         )
-        if not paths:
-            return
+        if paths:
+            self.add_paths(paths)
+
+    def add_paths(self, paths):
         existing = {f["path"] for f in self.files}
+        added = 0
         for p in paths:
-            if p in existing or not os.path.isfile(p):
+            norm = os.path.normpath(p)
+            if norm in existing or not os.path.isfile(norm):
                 continue
-            size = os.path.getsize(p)
-            iid = self.tree.insert("", tk.END, values=(os.path.basename(p), format_bytes(size), "--", "--", "待压缩"))
-            self.files.append({"path": p, "size": size, "out_path": None, "out_size": None, "iid": iid})
-        self.summary_lbl.config(text=f"当前共 {len(self.files)} 个文件，点击右侧「开始压缩全部」。")
+            size = os.path.getsize(norm)
+            iid = self.tree.insert("", tk.END, values=(os.path.basename(norm), format_bytes(size), "--", "--", "待压缩"))
+            self.files.append({"path": norm, "size": size, "out_path": None, "out_size": None, "iid": iid})
+            existing.add(norm)
+            added += 1
+        if added:
+            self.summary_lbl.config(text=f"当前共 {len(self.files)} 个文件，点击右侧「开始压缩全部」。")
 
     def clear_files(self):
         if self.running:
@@ -308,6 +380,7 @@ class PdfCompressorApp:
             "grayscale": self.gray_var.get(),
             "strip_meta": self.meta_var.get(),
             "suffix": self.suffix_var.get().strip() or "_compressed",
+            "output_dir": self.output_dir_var.get().strip(),
         }
         t = threading.Thread(target=self._worker_run, args=(opts,), daemon=True)
         t.start()
@@ -324,9 +397,11 @@ class PdfCompressorApp:
             iid = item["iid"]
             src_path = Path(item["path"])
             try:
-                out_path = src_path.with_name(f"{src_path.stem}{opts['suffix']}.pdf")
+                out_dir = Path(opts["output_dir"]) if opts.get("output_dir") else src_path.parent
+                out_dir.mkdir(parents=True, exist_ok=True)
+                out_path = out_dir / f"{src_path.stem}{opts['suffix']}.pdf"
                 if out_path.resolve() == src_path.resolve():
-                    out_path = src_path.with_name(f"{src_path.stem}_out.pdf")
+                    out_path = out_dir / f"{src_path.stem}_out.pdf"
 
                 self._ui_update(iid, item["size"], None, None, "正在打开...", idx, 8, total_files)
                 src_doc = fitz.open(str(src_path))
@@ -335,6 +410,51 @@ class PdfCompressorApp:
                     self._ui_update(iid, item["size"], None, None, "无损优化中...", idx, 50, total_files)
                     if opts["strip_meta"]:
                         src_doc.set_metadata({})
+                    src_doc.save(
+                        str(out_path),
+                        garbage=4, deflate=True, clean=True,
+                        deflate_images=True, deflate_fonts=True
+                    )
+                    src_doc.close()
+                elif opts["mode"] == "hybrid":
+                    self._ui_update(iid, item["size"], None, None, "压缩内嵌图片...", idx, 25, total_files)
+                    seen_xrefs = set()
+                    total_p = max(1, len(src_doc))
+                    max_side = int(opts["dpi"] * 11.7)
+                    for pi, page in enumerate(src_doc):
+                        pct = int(20 + (pi / total_p) * 70)
+                        self._ui_update(iid, item["size"], None, None, f"智能第 {pi+1}/{total_p} 页", idx, pct, total_files)
+                        for img_info in page.get_images(full=True):
+                            xref = img_info[0]
+                            if xref in seen_xrefs:
+                                continue
+                            seen_xrefs.add(xref)
+                            try:
+                                base = src_doc.extract_image(xref)
+                                raw = base.get("image")
+                                if not raw or len(raw) < 12000:
+                                    continue
+                                pil = Image.open(io.BytesIO(raw))
+                                if pil.mode in ("RGBA", "LA", "P"):
+                                    pil = pil.convert("RGB")
+                                elif pil.mode != "RGB" and pil.mode != "L":
+                                    pil = pil.convert("RGB")
+                                if opts["grayscale"]:
+                                    pil = pil.convert("L")
+                                w, h = pil.size
+                                if max(w, h) > max_side:
+                                    ratio = max_side / float(max(w, h))
+                                    pil = pil.resize((max(1, int(w * ratio)), max(1, int(h * ratio))), Image.LANCZOS)
+                                buf = io.BytesIO()
+                                pil.save(buf, format="JPEG", quality=opts["quality"], optimize=True)
+                                new_bytes = buf.getvalue()
+                                if len(new_bytes) < len(raw):
+                                    page.replace_image(xref, stream=new_bytes)
+                            except Exception:
+                                continue
+                    if opts["strip_meta"]:
+                        src_doc.set_metadata({})
+                    self._ui_update(iid, item["size"], None, None, "保存中...", idx, 95, total_files)
                     src_doc.save(
                         str(out_path),
                         garbage=4, deflate=True, clean=True,
@@ -415,6 +535,60 @@ class PdfCompressorApp:
             )
         else:
             self.summary_lbl.config(text=f"处理完成：成功 {ok_count}，失败 {fail_count}。")
+
+    def _find_item_by_iid(self, iid):
+        for f in self.files:
+            if f["iid"] == iid:
+                return f
+        return None
+
+    def _reveal_in_explorer(self, path: str):
+        if not path or not os.path.exists(path):
+            return
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        elif sys.platform == "darwin":
+            subprocess.run(["open", "-R", path], check=False)
+        else:
+            subprocess.run(["xdg-open", os.path.dirname(path)], check=False)
+
+    def on_row_double_click(self, event):
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        item = self._find_item_by_iid(iid)
+        if not item:
+            return
+        target = item["out_path"] or item["path"]
+        self._reveal_in_explorer(target)
+
+    def on_row_right_click(self, event):
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        self.tree.selection_set(iid)
+        item = self._find_item_by_iid(iid)
+        if not item:
+            return
+        m = tk.Menu(self.root, tearoff=0, font=("Microsoft YaHei", 9))
+        if item["out_path"] and os.path.exists(item["out_path"]):
+            m.add_command(label="打开压缩后文件", command=lambda p=item["out_path"]: os.startfile(p) if sys.platform == "win32" else None)
+            m.add_command(label="在文件夹中选中（方便拖拽发送）", command=lambda p=item["out_path"]: self._reveal_in_explorer(p))
+            m.add_command(label="复制文件路径", command=lambda p=item["out_path"]: (self.root.clipboard_clear(), self.root.clipboard_append(p)))
+        else:
+            m.add_command(label="在文件夹中选中原文件", command=lambda p=item["path"]: self._reveal_in_explorer(p))
+        m.add_separator()
+        m.add_command(label="从列表移除", command=lambda: self._remove_item(item))
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            m.grab_release()
+
+    def _remove_item(self, item):
+        if self.running:
+            return
+        self.tree.delete(item["iid"])
+        self.files = [f for f in self.files if f["iid"] != item["iid"]]
 
     def open_last_folder(self):
         for f in reversed(self.files):
