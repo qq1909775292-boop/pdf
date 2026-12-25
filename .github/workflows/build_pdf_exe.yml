@@ -18,12 +18,12 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install dependencies (Win10 1809 / LTSC compatible)
+      - name: Install dependencies (no PyQt6, Win10 1809 compatible)
         run: |
           python -m pip install --upgrade pip
-          pip install "PyQt6==6.4.2" PyMuPDF Pillow pyinstaller
+          pip install PyMuPDF Pillow pyinstaller
 
-      - name: Build portable folder EXE (100% offline)
+      - name: Build lightweight offline portable EXE
         run: |
           pyinstaller --noconfirm --onedir --windowed --name "PDFCompressor" pdf_compressor_app.py
 
